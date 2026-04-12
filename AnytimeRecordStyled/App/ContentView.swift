@@ -5,6 +5,27 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
+private struct BackupDocument: FileDocument {
+    static var readableContentTypes: [UTType] { [.json] }
+
+    var data: Data
+
+    init(data: Data) {
+        self.data = data
+    }
+
+    init(configuration: ReadConfiguration) throws {
+        guard let data = configuration.file.regularFileContents else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        self.data = data
+    }
+
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+        FileWrapper(regularFileWithContents: data)
+    }
+}
+
 private struct PickedVideoFile: Transferable {
     let url: URL
 
@@ -106,6 +127,9 @@ struct ContentView: View {
     @State private var coverImageData: Data?
     @State private var isShowingCoverPicker = false
     @State private var showsCoverActions = false
+    @State private var isExportingBackup = false
+    @State private var isImportingBackup = false
+    @State private var backupDocument = BackupDocument(data: Data())
     @State private var isShowingMonthFilter = false
     @State private var selectedMonthFilter: MonthFilter?
     @State private var commentText = ""
@@ -200,6 +224,25 @@ struct ContentView: View {
             }
             .fullScreenCover(item: $videoPreviewContext) { context in
                 videoPreviewSheet(context: context)
+            }
+            .fileExporter(
+                isPresented: $isExportingBackup,
+                document: backupDocument,
+                contentType: .json,
+                defaultFilename: backupFileName
+            ) { result in
+                switch result {
+                case .success:
+                    flashStatus("备份已导出")
+                case .failure:
+                    flashStatus("导出备份失败")
+                }
+            }
+            .fileImporter(
+                isPresented: $isImportingBackup,
+                allowedContentTypes: [.json]
+            ) { result in
+                handleBackupImport(result)
             }
             .photosPicker(isPresented: $isShowingCoverPicker, selection: $coverPhotoItem, matching: .images)
             .navigationDestination(for: UUID.self) { postID in
@@ -344,6 +387,27 @@ struct ContentView: View {
                 .buttonStyle(.plain)
 
                 Spacer()
+
+                Menu {
+                    Button("导出备份") {
+                        exportBackup()
+                    }
+
+                    Button("导入恢复") {
+                        isImportingBackup = true
+                    }
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "externaldrive")
+                        Text("备份")
+                    }
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Color(red: 0.86, green: 0.91, blue: 0.80))
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .background(Color.white.opacity(0.06))
+                    .clipShape(Capsule())
+                }
             }
 
             ForEach(filteredPosts) { post in
@@ -1205,6 +1269,38 @@ struct ContentView: View {
         flashStatus("内容已更新")
     }
 
+    private func exportBackup() {
+        do {
+            backupDocument = BackupDocument(data: try store.exportBackupData())
+            isExportingBackup = true
+        } catch {
+            flashStatus("导出备份失败")
+        }
+    }
+
+    private func handleBackupImport(_ result: Result<URL, Error>) {
+        switch result {
+        case .success(let url):
+            let shouldStop = url.startAccessingSecurityScopedResource()
+            defer {
+                if shouldStop {
+                    url.stopAccessingSecurityScopedResource()
+                }
+            }
+
+            do {
+                let data = try Data(contentsOf: url)
+                try store.importBackupData(data)
+                coverImageData = store.loadCoverImageData()
+                flashStatus("备份已恢复")
+            } catch {
+                flashStatus("导入恢复失败")
+            }
+        case .failure:
+            flashStatus("导入恢复失败")
+        }
+    }
+
     private func resetComposer() {
         draft = RecordDraft()
         selectedMediaItems = []
@@ -1342,6 +1438,10 @@ struct ContentView: View {
         }
     }
 
+    private var backupFileName: String {
+        "bang-backup-\(backupDateFormatter.string(from: .now))"
+    }
+
     private func cardDateString(from date: Date) -> String {
         cardDateFormatter.string(from: date)
     }
@@ -1375,6 +1475,14 @@ struct ContentView: View {
         formatter.locale = Locale(identifier: "zh_CN")
         formatter.timeZone = .current
         formatter.dateFormat = "E"
+        return formatter
+    }
+
+    private var backupDateFormatter: DateFormatter {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = .current
+        formatter.dateFormat = "yyyyMMdd-HHmmss"
         return formatter
     }
 

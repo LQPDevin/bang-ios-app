@@ -3,6 +3,19 @@ import AVFoundation
 import CoreLocation
 import ImageIO
 
+private struct BackupAsset: Codable {
+    let filename: String
+    let data: Data
+}
+
+private struct BackupPackage: Codable {
+    let version: Int
+    let exportedAt: Date
+    let posts: [RecordEntry]
+    let coverImageData: Data?
+    let assets: [BackupAsset]
+}
+
 @MainActor
 final class RecordStore: ObservableObject {
     @Published private(set) var posts: [RecordEntry] = []
@@ -138,6 +151,43 @@ final class RecordStore: ObservableObject {
         }
 
         return (earliest, latest)
+    }
+
+    func exportBackupData() throws -> Data {
+        let filenames = Set(posts.flatMap { $0.imageFilenames + $0.videoFilenames })
+        let assets = filenames.compactMap { filename -> BackupAsset? in
+            let url = documentsDirectory.appendingPathComponent(filename)
+            guard let data = try? Data(contentsOf: url) else {
+                return nil
+            }
+            return BackupAsset(filename: filename, data: data)
+        }
+
+        let package = BackupPackage(
+            version: 1,
+            exportedAt: .now,
+            posts: posts,
+            coverImageData: loadCoverImageData(),
+            assets: assets
+        )
+
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted]
+        return try encoder.encode(package)
+    }
+
+    func importBackupData(_ data: Data) throws {
+        let decoder = JSONDecoder()
+        let package = try decoder.decode(BackupPackage.self, from: data)
+
+        for asset in package.assets {
+            let url = documentsDirectory.appendingPathComponent(asset.filename)
+            try asset.data.write(to: url, options: .atomic)
+        }
+
+        try saveCoverImageData(package.coverImageData)
+        posts = package.posts.sorted { $0.publishedAt > $1.publishedAt }
+        try persist()
     }
 
     private func load() {
