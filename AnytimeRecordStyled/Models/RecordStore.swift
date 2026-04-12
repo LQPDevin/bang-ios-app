@@ -82,6 +82,28 @@ final class RecordStore: ObservableObject {
         try? persist()
     }
 
+    func updatePost(_ postID: UUID, text: String) {
+        guard let index = posts.firstIndex(where: { $0.id == postID }) else {
+            return
+        }
+
+        posts[index] = RecordEntry(
+            id: posts[index].id,
+            authorName: posts[index].authorName,
+            authorAvatar: posts[index].authorAvatar,
+            text: text.trimmingCharacters(in: .whitespacesAndNewlines),
+            imageFilenames: posts[index].imageFilenames,
+            videoFilenames: posts[index].videoFilenames,
+            location: posts[index].location,
+            publishedAt: posts[index].publishedAt,
+            likedByMe: posts[index].likedByMe,
+            likes: posts[index].likes,
+            comments: posts[index].comments
+        )
+
+        try? persist()
+    }
+
     func imageData(for filename: String) -> Data? {
         let url = documentsDirectory.appendingPathComponent(filename)
         return try? Data(contentsOf: url)

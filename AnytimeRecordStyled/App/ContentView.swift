@@ -55,16 +55,52 @@ private struct MonthFilter: Identifiable, Hashable {
     }
 }
 
+private struct ComposerImageDropDelegate: DropDelegate {
+    let item: Data
+    @Binding var items: [Data]
+    @Binding var draggedItem: Data?
+
+    func dropEntered(info: DropInfo) {
+        guard let draggedItem,
+              draggedItem != item,
+              let fromIndex = items.firstIndex(of: draggedItem),
+              let toIndex = items.firstIndex(of: item) else {
+            return
+        }
+
+        if items[toIndex] != draggedItem {
+            withAnimation(.easeInOut(duration: 0.2)) {
+                items.move(
+                    fromOffsets: IndexSet(integer: fromIndex),
+                    toOffset: toIndex > fromIndex ? toIndex + 1 : toIndex
+                )
+            }
+        }
+    }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        DropProposal(operation: .move)
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        draggedItem = nil
+        return true
+    }
+}
+
 struct ContentView: View {
     @StateObject private var store = RecordStore()
     @State private var path = NavigationPath()
     @State private var isShowingComposer = false
     @State private var commentTarget: RecordEntry?
+    @State private var editingPost: RecordEntry?
     @State private var previewContext: ImagePreviewContext?
     @State private var videoPreviewContext: VideoPreviewContext?
     @State private var draft = RecordDraft()
+    @State private var editDraft = RecordDraft()
     @State private var selectedMediaItems: [PhotosPickerItem] = []
     @State private var selectedImageDatas: [Data] = []
+    @State private var draggedComposerImage: Data?
     @State private var selectedVideoURLs: [URL] = []
     @State private var coverPhotoItem: PhotosPickerItem?
     @State private var coverImageData: Data?
@@ -117,6 +153,9 @@ struct ContentView: View {
             .navigationBarHidden(true)
             .sheet(isPresented: $isShowingComposer) {
                 composerSheet
+            }
+            .sheet(item: $editingPost) { post in
+                editMomentSheet(for: post)
             }
             .sheet(item: $commentTarget) { post in
                 commentSheet(for: post)
@@ -352,6 +391,17 @@ struct ContentView: View {
                     Label(detailedLocationText(for: post), systemImage: "mappin.and.ellipse")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(Color(red: 0.86, green: 0.91, blue: 0.80))
+
+                    if post.authorName == store.currentUserName {
+                        Button {
+                            beginEditing(post)
+                        } label: {
+                            Image(systemName: "pencil")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(Color.white.opacity(0.74))
+                        }
+                        .buttonStyle(.plain)
+                    }
 
                     if post.authorName == store.currentUserName {
                         Button {
@@ -713,78 +763,87 @@ struct ContentView: View {
 
     private var composerSheet: some View {
         NavigationStack {
-            VStack(spacing: 0) {
-                VStack(alignment: .leading, spacing: 18) {
-                    TextField("写下这一刻的心情...", text: $draft.text, axis: .vertical)
-                        .textFieldStyle(.plain)
-                        .font(.body)
-                        .foregroundStyle(.white)
-                        .lineLimit(5...10)
+            ScrollView {
+                VStack(spacing: 0) {
+                    VStack(alignment: .leading, spacing: 18) {
+                        Text("文字内容")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Color.white.opacity(0.7))
 
-                    Rectangle()
-                        .fill(Color.white.opacity(0.08))
-                        .frame(height: 1)
+                        TextField("写下这一刻的心情...", text: $draft.text, axis: .vertical)
+                            .textFieldStyle(.plain)
+                            .font(.body)
+                            .foregroundStyle(.white)
+                            .lineLimit(5...10)
 
-                    if !selectedImageDatas.isEmpty || !selectedVideoURLs.isEmpty {
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 10) {
+                        PhotosPicker(selection: $selectedMediaItems, maxSelectionCount: 20, matching: .any(of: [.images, .videos])) {
+                            HStack {
+                                Image(systemName: "photo.on.rectangle.angled")
+                                Text(selectedImageDatas.isEmpty && selectedVideoURLs.isEmpty ? "选择照片或视频" : "继续添加内容")
+                            }
+                            .font(.body.weight(.semibold))
+                            .foregroundStyle(Color(red: 0.90, green: 0.95, blue: 0.88))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 14)
+                            .background(Color.white.opacity(0.08))
+                            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+
+                        if !selectedImageDatas.isEmpty || !selectedVideoURLs.isEmpty {
+                            Rectangle()
+                                .fill(Color.white.opacity(0.08))
+                                .frame(height: 1)
+
+                            Text("已选内容")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(Color(red: 0.90, green: 0.95, blue: 0.88))
+
+                            LazyVGrid(columns: Array(repeating: GridItem(.fixed(92), spacing: 10), count: 3), alignment: .leading, spacing: 10) {
                                 ForEach(Array(selectedImageDatas.enumerated()), id: \.offset) { item in
-                                    let data = item.element
-                                    if let image = UIImage(data: data) {
-                                        Image(uiImage: image)
-                                            .resizable()
-                                            .scaledToFill()
-                                            .frame(width: 92, height: 92)
-                                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                                    }
+                                    composerImagePreview(data: item.element, index: item.offset)
                                 }
 
                                 ForEach(Array(selectedVideoURLs.enumerated()), id: \.offset) { item in
                                     composerVideoPreview(url: item.element)
                                 }
                             }
-                        }
+                            .frame(maxWidth: .infinity, alignment: .leading)
 
-                        mediaCaptureTimeHint
-                    }
+                            if !selectedImageDatas.isEmpty {
+                                Text("已选照片可删除，也可以直接长按拖拽调整顺序")
+                                    .font(.caption)
+                                    .foregroundStyle(Color.white.opacity(0.58))
+                            }
 
-                    PhotosPicker(selection: $selectedMediaItems, maxSelectionCount: 20, matching: .any(of: [.images, .videos])) {
-                        HStack {
-                            Image(systemName: "photo.on.rectangle.angled")
-                            Text(selectedImageDatas.isEmpty && selectedVideoURLs.isEmpty ? "选择照片或视频" : "继续添加内容")
+                            mediaCaptureTimeHint
                         }
-                        .font(.body.weight(.semibold))
-                        .foregroundStyle(Color(red: 0.90, green: 0.95, blue: 0.88))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 14)
-                        .background(Color.white.opacity(0.08))
-                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                     }
-                    .buttonStyle(.plain)
-                }
-                .padding(20)
-                .background(
-                    RoundedRectangle(cornerRadius: 24, style: .continuous)
-                        .fill(
-                            LinearGradient(
-                                colors: [
-                                    Color(red: 0.16, green: 0.20, blue: 0.17),
-                                    Color(red: 0.14, green: 0.17, blue: 0.14)
-                                ],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
+                    .padding(20)
+                    .background(
+                        RoundedRectangle(cornerRadius: 24, style: .continuous)
+                            .fill(
+                                LinearGradient(
+                                    colors: [
+                                        Color(red: 0.16, green: 0.20, blue: 0.17),
+                                        Color(red: 0.14, green: 0.17, blue: 0.14)
+                                    ],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                )
                             )
-                        )
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 24, style: .continuous)
-                        .stroke(Color.white.opacity(0.08), lineWidth: 1)
-                )
-                .padding(.horizontal, 14)
-                .padding(.top, 18)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 24, style: .continuous)
+                            .stroke(Color.white.opacity(0.08), lineWidth: 1)
+                    )
+                    .padding(.horizontal, 14)
+                    .padding(.top, 18)
 
-                Spacer()
+                    Spacer(minLength: 120)
+                }
             }
+            .scrollDismissesKeyboard(.interactively)
             .background(
                 LinearGradient(
                     colors: [
@@ -885,6 +944,21 @@ struct ContentView: View {
                         }
                     }
 
+                    if post.authorName == store.currentUserName {
+                        Button {
+                            beginEditing(post)
+                        } label: {
+                            Label("编辑这条内容", systemImage: "pencil")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(Color(red: 0.90, green: 0.95, blue: 0.88))
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 10)
+                                .background(Color.white.opacity(0.06))
+                                .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+
                     Rectangle()
                         .fill(Color.white.opacity(0.08))
                         .frame(height: 1)
@@ -932,6 +1006,104 @@ struct ContentView: View {
         )
         .navigationTitle("详情")
         .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func editMomentSheet(for post: RecordEntry) -> some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                VStack(alignment: .leading, spacing: 18) {
+                    TextField("修改这条内容...", text: $editDraft.text, axis: .vertical)
+                        .textFieldStyle(.plain)
+                        .font(.body)
+                        .foregroundStyle(.white)
+                        .lineLimit(5...10)
+
+                    Rectangle()
+                        .fill(Color.white.opacity(0.08))
+                        .frame(height: 1)
+
+                    if !post.imageFilenames.isEmpty || !post.videoFilenames.isEmpty {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 10) {
+                                ForEach(Array(post.imageFilenames.enumerated()), id: \.offset) { item in
+                                    if let data = store.imageData(for: item.element),
+                                       let image = UIImage(data: data) {
+                                        Image(uiImage: image)
+                                            .resizable()
+                                            .scaledToFill()
+                                            .frame(width: 92, height: 92)
+                                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                    }
+                                }
+
+                                ForEach(Array(post.videoFilenames.enumerated()), id: \.offset) { item in
+                                    composerVideoPreview(url: store.videoURL(for: item.element))
+                                }
+                            }
+                        }
+
+                        Text("当前图片和视频会保留，本次可修改正文内容。")
+                            .font(.caption)
+                            .foregroundStyle(Color.white.opacity(0.6))
+                    }
+                }
+                .padding(20)
+                .background(
+                    RoundedRectangle(cornerRadius: 24, style: .continuous)
+                        .fill(
+                            LinearGradient(
+                                colors: [
+                                    Color(red: 0.16, green: 0.20, blue: 0.17),
+                                    Color(red: 0.14, green: 0.17, blue: 0.14)
+                                ],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 24, style: .continuous)
+                        .stroke(Color.white.opacity(0.08), lineWidth: 1)
+                )
+                .padding(.horizontal, 14)
+                .padding(.top, 18)
+
+                Spacer()
+            }
+            .background(
+                LinearGradient(
+                    colors: [
+                        Color(red: 0.10, green: 0.10, blue: 0.09),
+                        Color(red: 0.16, green: 0.14, blue: 0.10),
+                        Color(red: 0.11, green: 0.13, blue: 0.12)
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            )
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("取消") {
+                        editingPost = nil
+                    }
+                    .foregroundStyle(Color.white.opacity(0.86))
+                }
+
+                ToolbarItem(placement: .principal) {
+                    Text("编辑内容")
+                        .font(.headline)
+                        .foregroundStyle(.white)
+                }
+
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("保存") {
+                        saveEditedMoment(post)
+                    }
+                    .fontWeight(.semibold)
+                    .foregroundStyle(Color(red: 0.90, green: 0.95, blue: 0.88))
+                }
+            }
+        }
     }
 
     private func imagePreviewSheet(context: ImagePreviewContext) -> some View {
@@ -1020,6 +1192,17 @@ struct ContentView: View {
                 flashStatus("发布失败，请重试")
             }
         }
+    }
+
+    private func beginEditing(_ post: RecordEntry) {
+        editDraft.text = post.text
+        editingPost = post
+    }
+
+    private func saveEditedMoment(_ post: RecordEntry) {
+        store.updatePost(post.id, text: editDraft.text)
+        editingPost = nil
+        flashStatus("内容已更新")
     }
 
     private func resetComposer() {
@@ -1264,6 +1447,60 @@ struct ContentView: View {
         }
         .frame(width: 92, height: 92)
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
+    private func composerImagePreview(data: Data, index: Int) -> some View {
+        ZStack(alignment: .topTrailing) {
+            if let image = UIImage(data: data) {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: 92, height: 92)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+
+            Button {
+                removeSelectedImage(at: index)
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(.white)
+                    .frame(width: 22, height: 22)
+                    .background(Color.black.opacity(0.55))
+                    .clipShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .padding(6)
+        }
+        .overlay(alignment: .bottomLeading) {
+            Text("\(index + 1)")
+                .font(.caption2.weight(.bold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(Color.black.opacity(0.45))
+                .clipShape(Capsule())
+                .padding(6)
+        }
+        .opacity(draggedComposerImage == data ? 0.75 : 1)
+        .scaleEffect(draggedComposerImage == data ? 0.96 : 1)
+        .onDrag {
+            draggedComposerImage = data
+            return NSItemProvider(object: NSString(string: "\(index)"))
+        }
+        .onDrop(of: [UTType.text], delegate: ComposerImageDropDelegate(
+            item: data,
+            items: $selectedImageDatas,
+            draggedItem: $draggedComposerImage
+        ))
+    }
+
+    private func removeSelectedImage(at index: Int) {
+        guard selectedImageDatas.indices.contains(index) else {
+            return
+        }
+
+        selectedImageDatas.remove(at: index)
     }
 
     private func videoThumbnail(for url: URL) -> UIImage? {
