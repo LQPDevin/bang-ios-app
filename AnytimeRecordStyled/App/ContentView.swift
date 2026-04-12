@@ -130,6 +130,7 @@ struct ContentView: View {
     @State private var isExportingBackup = false
     @State private var isImportingBackup = false
     @State private var backupDocument = BackupDocument(data: Data())
+    @State private var pendingBackupImportURL: URL?
     @State private var isShowingMonthFilter = false
     @State private var selectedMonthFilter: MonthFilter?
     @State private var commentText = ""
@@ -218,6 +219,22 @@ struct ContentView: View {
                 }
 
                 Button("取消", role: .cancel) {}
+            }
+            .confirmationDialog(
+                "导入备份会覆盖当前 App 内已有内容，是否继续？",
+                isPresented: Binding(
+                    get: { pendingBackupImportURL != nil },
+                    set: { if !$0 { pendingBackupImportURL = nil } }
+                ),
+                titleVisibility: .visible
+            ) {
+                Button("继续导入", role: .destructive) {
+                    confirmBackupImport()
+                }
+
+                Button("取消", role: .cancel) {
+                    pendingBackupImportURL = nil
+                }
             }
             .fullScreenCover(item: $previewContext) { context in
                 imagePreviewSheet(context: context)
@@ -1281,22 +1298,31 @@ struct ContentView: View {
     private func handleBackupImport(_ result: Result<URL, Error>) {
         switch result {
         case .success(let url):
-            let shouldStop = url.startAccessingSecurityScopedResource()
-            defer {
-                if shouldStop {
-                    url.stopAccessingSecurityScopedResource()
-                }
-            }
-
-            do {
-                let data = try Data(contentsOf: url)
-                try store.importBackupData(data)
-                coverImageData = store.loadCoverImageData()
-                flashStatus("备份已恢复")
-            } catch {
-                flashStatus("导入恢复失败")
-            }
+            pendingBackupImportURL = url
         case .failure:
+            flashStatus("导入恢复失败")
+        }
+    }
+
+    private func confirmBackupImport() {
+        guard let url = pendingBackupImportURL else {
+            return
+        }
+
+        let shouldStop = url.startAccessingSecurityScopedResource()
+        defer {
+            if shouldStop {
+                url.stopAccessingSecurityScopedResource()
+            }
+            pendingBackupImportURL = nil
+        }
+
+        do {
+            let data = try Data(contentsOf: url)
+            try store.importBackupData(data)
+            coverImageData = store.loadCoverImageData()
+            flashStatus("备份已恢复")
+        } catch {
             flashStatus("导入恢复失败")
         }
     }
